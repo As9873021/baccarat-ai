@@ -1,0 +1,415 @@
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <title>AI百家樂預測程式</title>
+  <!-- Firebase JS SDK -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+  <style>
+    body { background:#191919; color:#eee; font-family:"微軟正黑體", Arial; padding:16px; max-width:480px; margin:auto;}
+    h2, p {text-align:center;}
+    input {display:block; margin:10px auto; width:80%; padding:8px; font-size:1.1em; border-radius:6px; border:none; }
+    button {width:85%; padding:10px; font-size:1.15em; margin:auto; display:block; border-radius:6px; background:#3498db; border:none; color:#fff; cursor:pointer;}
+    button:hover {background:#2980b9;}
+    .error {color:#e74c3c; text-align:center; margin-top:10px;}
+    .expired {color:#f39c12; font-weight:bold; text-align:center; margin: 8px 0;}
+    #simulator { display:none;}
+    table {border-collapse:collapse; margin:0 auto;}
+    td {width:32px; height:32px; border:1px solid #333; position:relative; text-align:center; vertical-align:middle;}
+    .banker {border-radius:50%; background:#e74c3c; width:28px; height:28px; margin:auto;}
+    .player {border-radius:50%; background:#3498db; width:28px; height:28px; margin:auto;}
+    .tie-line {position:absolute; left:7px; top:13px; width:20px; height:5px;}
+    .tie-line svg {width:20px; height:5px;}
+    .tie-line path {stroke:#2ecc71; stroke-width:3.2;}
+    #expiry-countdown {color:#f7c548; font-weight:bold; text-align:center; margin:10px 0;}
+  </style>
+</head>
+<body>
+
+<div id="login-page">
+  <h2>會員登入</h2>
+  <input type="email" id="email" placeholder="Email" autocomplete="username">
+  <input type="password" id="password" placeholder="密碼" autocomplete="current-password">
+  <button onclick="login()">登入</button>
+  <div id="login-error" class="error"></div>
+</div>
+
+<div id="expired-msg" class="expired" style="display:none;"></div>
+
+<div id="simulator">
+  <h2>歡迎使用百家樂模擬器</h2>
+  <div id="expiry-countdown"></div>
+  <button onclick="logout()">登出</button>
+  <div id="roadmap"></div>
+</div>
+
+<script>
+ // Import the functions you need from the SDKs you need
+import { initializeApp } from "firebase/app";
+import { getAnalytics } from "firebase/analytics";
+// TODO: Add SDKs for Firebase products that you want to use
+// https://firebase.google.com/docs/web/setup#available-libraries
+
+// Your web app's Firebase configuration
+// For Firebase JS SDK v7.20.0 and later, measurementId is optional
+const firebaseConfig = {
+  apiKey: "AIzaSyA9v1g9O1fMD4_9hCqp9Yte4Oan83ImCMU",
+  authDomain: "baccarat-32df0.firebaseapp.com",
+  projectId: "baccarat-32df0",
+  storageBucket: "baccarat-32df0.firebasestorage.app",
+  messagingSenderId: "450087484940",
+  appId: "1:450087484940:web:c580488cd48bf35fe6f829",
+  measurementId: "G-L7JQKMPZ69"
+};
+
+// Initialize Firebase
+const app = initializeApp(firebaseConfig);
+const analytics = getAnalytics(app);
+
+  firebase.initializeApp(firebaseConfig);
+  const auth = firebase.auth();
+  const db = firebase.firestore();
+
+  let expiryInterval= null;
+
+  async function login() {
+    const email = document.getElementById('email').value.trim();
+    const password = document.getElementById('password').value.trim();
+    document.getElementById('login-error').innerText = '';
+    try {
+      const userCredential = await auth.signInWithEmailAndPassword(email, password);
+      const uid = userCredential.user.uid;
+      const doc = await db.collection('users').doc(uid).get();
+      if(!doc.exists){
+        await auth.signOut();
+        showError('找不到會員資料');
+        return;
+      }
+      const expiryTimestamp = doc.data().expiryDate;
+      if(!expiryTimestamp){
+        await auth.signOut();
+        showError('未設定會員期限');
+        return;
+      }
+      const expiryDate = expiryTimestamp.toDate();
+      const now = new Date();
+      if(now > expiryDate){
+        await auth.signOut();
+        showExpired();
+        return;
+      }
+      showSimulator();
+      startExpiryCountdown(expiryDate);
+      renderDummyRoadmap();
+    }catch(err){
+      showError('登入失敗: '+err.message);
+    }
+  }
+
+  function showError(msg){document.getElementById('login-error').innerText = msg;}
+  function showExpired(){
+    document.getElementById('login-page').style.display = 'none';
+    document.getElementById('expired-msg').style.display = 'block';
+    document.getElementById('expired-msg').innerText = '會員期限已過期，請聯絡管理員續期。';
+    document.getElementById('simulator').style.display = 'none';
+  }
+  function showSimulator(){
+    document.getElementById('login-page').style.display = 'none';
+    document.getElementById('expired-msg').style.display = 'none';
+    document.getElementById('simulator').style.display = 'block';
+  }
+  function logout(){
+    auth.signOut();
+    if(expiryInterval) clearInterval(expiryInterval);
+    document.getElementById('login-page').style.display = 'block';
+    document.getElementById('expired-msg').style.display = 'none';
+    document.getElementById('simulator').style.display = 'none';
+  }
+  auth.onAuthStateChanged(async user=>{
+    if(user){
+      const doc = await db.collection('users').doc(user.uid).get();
+      if(doc.exists){
+        const expiryTimestamp = doc.data().expiryDate;
+        if(!expiryTimestamp){
+          logout();
+          return;
+        }
+        const expiryDate = expiryTimestamp.toDate();
+        const now = new Date();
+        if(now > expiryDate){
+          logout();
+          showExpired();
+          return;
+        }
+        showSimulator();
+        startExpiryCountdown(expiryDate);
+        renderDummyRoadmap();
+      }else{
+        logout();
+      }
+    }else{
+      logout();
+    }
+  });
+
+  function startExpiryCountdown(expiryDate){
+    const countdownEl = document.getElementById('expiry-countdown');
+    if(expiryInterval) clearInterval(expiryInterval);
+    expiryInterval = setInterval(()=>{
+      const now = new Date();
+      let diff = expiryDate.getTime() - now.getTime();
+      if(diff <= 0){
+        clearInterval(expiryInterval);
+        countdownEl.innerText = '會員期限已過期，請聯絡管理員續期。';
+        logout();
+        return;
+      }
+      const days = Math.floor(diff/1000/60/60/24);
+      diff -= days*24*60*60*1000;
+      const hours = Math.floor(diff/1000/60/60);
+      diff -= hours*60*60*1000;
+      const minutes = Math.floor(diff/1000/60);
+      diff -= minutes*60*1000;
+      const seconds = Math.floor(diff/1000);
+      countdownEl.innerText = `會員剩餘使用時間：${days}日 ${hours}時 ${minutes}分 ${seconds}秒`;
+    },1000);
+  }
+
+  // 模擬器範例 —簡易大路，和局綠斜槓標記
+  function renderDummyRoadmap(){
+    const roadmapEl = document.getElementById('roadmap');
+    // 範例資料
+    const rows = 6, cols=20;
+    let html = '<table>';
+    // 簡單示範3列資料
+    let data = [
+      [{val:'莊',tie:1},{val:'閒',tie:0},{val:'閒',tie:0}],
+      [{val:'莊',tie:0},{val:'閒',tie:0},{val:'莊',tie:0}],
+      [{val:'閒',tie:0},{val:'莊',tie:0},{val:'閒',tie:0}],
+    ];
+    for(let r=0;r<rows;r++){
+      html+='<tr>';
+      for(let c=0;c<cols;c++){
+        let cell = data[r] && data[r][c]? data[r][c]: {val:'',tie:0};
+        html += '<td style="position:relative;">';
+        if(cell.val==='莊') html += '<div class="banker"></div>';
+        else if(cell.val==='閒') html += '<div class="player"></div>';
+        for(let k=0;k<cell.tie;k++){
+          html += '<div class="tie-line"><svg><path d="M1 4 L20 1"/></svg></div>';
+        }
+        html += '</td>';
+      }
+      html+='</tr>';
+    }
+    html+='</table>';
+    roadmapEl.innerHTML = html;
+  }
+</script>
+
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<title>百家樂智能路單模擬器（綠圓和局標記版）</title>
+<style>
+  body { background:#0b0b0b; color:#eee; font-family:"微軟正黑體", Arial; margin:0; padding:16px; max-width:480px; margin:auto;}
+  h2 { text-align:center; margin-bottom:8px;}
+  .btn-group { text-align:center; margin-bottom:16px;}
+  button { font-size:1.2em; margin:0 5px 10px; padding:8px 24px; border:none; border-radius:6px; cursor:pointer;}
+  .btn-banker { background:#e74c3c; color:#fff;}
+  .btn-player { background:#3498db; color:#fff;}
+  .btn-tie { background:#2ecc71; color:#fff;}
+  .btn-reset { background:#555; color:#ddd;}
+  .section { background:#121212; border-radius:10px; padding:12px 16px; margin-bottom:18px; box-shadow:0 0 6px rgb(50 50 50/0.7);}
+  .title { font-weight:bold; margin-bottom:8px; color:#fdbf2d;}
+  table { border-collapse:collapse; margin:0 auto;}
+  td, th { width:32px; height:32px; border:1px solid #333; text-align:center; vertical-align:middle; position:relative;}
+  .banker { border-radius:50%; background:#e74c3c; width:28px; height:28px; margin:auto;}
+  .player { border-radius:50%; background:#3498db; width:28px; height:28px; margin:auto;}
+  .tie-center { background:#2ecc71; border-radius:50%; width:18px; height:18px; position:absolute; left:7px; top:7px; display:flex; align-items:center; justify-content:center; font-size:1em; color:#fff; font-weight:bold;}
+  .dian { border-radius:50%; width:14px; height:14px; margin:auto;}
+  .red { background:#ff5e5e;}
+  .blue { background:#4aa8ff;}
+  #roadTypeTip { font-weight:bold; font-size:1.15em; color:#f7d840; margin-top:8px; text-align:center; min-height:24px;}
+  #stats, #betAdvice { font-size:1.05em; text-align:center;}
+</style>
+</head>
+<body>
+<h2>百家樂智能路單模擬器（綠圓和局標記版）</h2>
+<div class="btn-group">
+  <button class="btn-player" onclick="addResult('閒')">閒</button>
+  <button class="btn-tie" onclick="addResult('和')">和</button>
+  <button class="btn-banker" onclick="addResult('莊')">莊</button>
+  <button class="btn-reset" onclick="reset()">重設</button>
+</div>
+<div class="section">
+  <div class="title">大路</div>
+  <div id="roadmap"></div>
+</div>
+<div class="section" style="display:flex; justify-content:space-around;">
+  <div style="flex:1; text-align:center;">
+    <div class="title">大眼仔路</div>
+    <div id="eyeRoad"></div>
+  </div>
+  <div style="flex:1; text-align:center;">
+    <div class="title">小路</div>
+    <div id="smallRoad"></div>
+  </div>
+  <div style="flex:1; text-align:center;">
+    <div class="title">曱甴路</div>
+    <div id="cockRoad"></div>
+  </div>
+</div>
+<div class="section" id="roadTypeTip"></div>
+<div class="section" id="stats"></div>
+<div class="section" id="betAdvice"></div>
+<script>
+let results = [];
+function addResult(res) {
+  results.push(res);
+  renderRoad();
+  renderStats();
+  renderBetAdvice();
+  detectRoadType();
+}
+function reset() {
+  results = [];
+  document.getElementById('roadmap').innerHTML = '';
+  document.getElementById('eyeRoad').innerHTML = '';
+  document.getElementById('smallRoad').innerHTML = '';
+  document.getElementById('cockRoad').innerHTML = '';
+  document.getElementById('stats').innerHTML = '';
+  document.getElementById('betAdvice').innerHTML = '';
+  document.getElementById('roadTypeTip').innerHTML = '';
+}
+
+// 大路，和局疊加中央綠圓並顯示數字
+function renderRoad() {
+  const rows = 6, cols = 20;
+  let grid = Array.from({length:rows}, () => Array(cols).fill(''));
+  let ties = Array.from({length:rows}, () => Array(cols).fill(0));
+  let col=0, row=0;
+  let last='', startRow=0;
+  results.forEach((res, idx) => {
+    if(res === '和') {
+      let markCol=col, markRow=row;
+      if(last==='') return;
+      if(row===0){
+        markCol=col-1;
+        for(let pr=rows-1;pr>=0;pr--){
+          if(grid[pr][markCol]!=='') {markRow=pr;break;}
+        }
+      } else { markRow=row-1; markCol=col;}
+      if(markRow>=0 && markCol>=0 && markCol<cols && markRow<rows){
+        ties[markRow][markCol]++;
+      }
+      return;
+    }
+    if(res !== last){ col++; row=0; startRow=0;}
+    else{ row++;}
+    if(row>=rows){col++;row=startRow;}
+    if(col<cols){grid[row][col]=res;}
+    if(row===0) startRow++;
+    last=res;
+  });
+  let html='<table>';
+  for(let r=0;r<rows;r++){
+    html+='<tr>';
+    for(let c=0;c<cols;c++){
+      let val=grid[r][c], tieCount=ties[r][c];
+      html+=`<td style="position:relative;">`;
+      if(val==='莊') html+='<div class="banker"></div>';
+      else if(val==='閒') html+='<div class="player"></div>';
+      if(tieCount>0){ html+=`<div class="tie-center">${tieCount>1?tieCount:''}</div>`;}
+      html+='</td>';
+    }
+    html+='</tr>';
+  }
+  html+='</table>';
+  document.getElementById('roadmap').innerHTML=html;
+  renderSubRoad('eyeRoad',2);
+  renderSubRoad('smallRoad',3);
+  renderSubRoad('cockRoad',4);
+}
+
+// 下三路顯示
+function renderSubRoad(domId, offset){
+  const rows=6;
+  let dots=[];
+  for(let i=offset;i<results.length;i++){
+    if(results[i]==='和') continue;
+    dots.push(results[i]===results[i-offset]?'red':'blue');
+  }
+  let html='<table>';
+  let rowCount=0;
+  dots.forEach(dot=>{
+    if(rowCount>=rows){html+='</tr><tr>';rowCount=0;}
+    if(rowCount===0) html+='<tr>';
+    html+=`<td><div class="dian ${dot}"></div></td>`;
+    rowCount++;
+  });
+  if(rowCount>0) html+='</tr>';
+  html+='</table>';
+  document.getElementById(domId).innerHTML=html;
+}
+
+// 統計
+function renderStats() {
+  let banker=results.filter(x=>x==='莊').length;
+  let player=results.filter(x=>x==='閒').length;
+  let tie=results.filter(x=>x==='和').length;
+  let total=results.length;
+  document.getElementById('stats').innerHTML=`莊：${banker}　閒：${player}　和：${tie}　總局：${total}`;
+}
+
+// 下注建議％
+function renderBetAdvice(){
+  let banker=results.filter(x=>x==='莊').length;
+  let player=results.filter(x=>x==='閒').length;
+  let total=results.filter(x=>x!=='和').length;
+  if(total===0){
+    document.getElementById('betAdvice').innerText='下注建議：資料不足'; return;
+  }
+  let bankerRatio=(banker/total)*100;
+  let playerRatio=(player/total)*100;
+  let advice=`建議下注 → 莊 ${bankerRatio.toFixed(1)}%　閒 ${playerRatio.toFixed(1)}%`;
+  document.getElementById('betAdvice').innerText=advice;
+}
+
+// 路型偵測
+function detectRoadType(){
+  let arr=results.filter(r=>r==='莊'||r==='閒');
+  let n=arr.length;
+  if(n<4){document.getElementById('roadTypeTip').innerText='';return;}
+  let tip=[];
+  let streak=1, last=arr[n-1];
+  for(let i=n-2;i>=0;i--){if(arr[i]===last) streak++;else break;}
+  if(streak>=3) tip.push(`長龍：${last}${streak}連`);
+  if(streak>=3 && arr[n-2]===last && arr[n-1]!==last) tip.push('（剛斷龍）');
+  let singleJump=true;
+  for(let i=n-4;i<n;i++){if(arr[i]===arr[i-1]) {singleJump=false;break;}}
+  if(singleJump) tip.push('單跳');
+  let doubleJump=true;
+  if(n>=6){
+    for(let i=n-6;i<n;i+=2){
+      if(arr[i]!==arr[i+1]){doubleJump=false;break;}
+      if(i+2<n && arr[i]===arr[i+2]){doubleJump=false;break;}
+    }
+  }else{doubleJump=false;}
+  if(doubleJump) tip.push('雙跳');
+  let oneHallTwoRoom=true;
+  if(n>=6){
+    for(let i=n-6;i<n;i+=3){
+      if(!(arr[i]!==arr[i+1]&&arr[i+1]===arr[i+2])){oneHallTwoRoom=false;break;}
+    }
+  }else{oneHallTwoRoom=false;}
+  if(oneHallTwoRoom) tip.push('一廳兩房');
+  document.getElementById('roadTypeTip').innerText=tip.length? '目前路型：'+tip.join(' ｜ '):'';
+}
+window.onload = reset;
+</script>
+</body>
+</html>
